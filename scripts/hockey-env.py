@@ -151,8 +151,53 @@ class HockeyMARLEnv(ParallelEnv):
         return observations, rewards, terminations, truncations, infos
 
     def _get_obs(self, agent):
-        # Populate 55-dim numpy array
-        return np.zeros(55, dtype=np.float32)
+        body = self.player_bodies[agent]
+        ax, ay = body.position
+        avx, avy = body.velocity
+        is_home = "home" in agent
+
+        # self state (3 dims) [velocity_x, velocity_y, stamina placeholder]
+        self_obs = [avx, avy, 1.0]
+
+        # puck state (4 dims)
+        px, py = self.puck_body.position
+        pvx, pvy = self.puck_body.velocity
+        puck_obs = [px - ax, py - ay, pvx - avx, pvy - avy]
+
+        # net relative state (4 dims) [own net first, opponent net second]
+        left_net = (11.0, 42.5)
+        right_net = (189.0, 42.5)
+        own_net, opp_net = (left_net, right_net) if is_home else (right_net, left_net)
+        net_obs = [
+            own_net[0] - ax, own_net[1] - ay,
+            opp_net[0] - ax, opp_net[1] - ay
+        ]
+
+        # Other 11 players (44 dims): 5 teammates + 6 opponents, sorted by distance
+        teammates = []
+        opponents = []
+        for other in self.possible_agents:
+            if other == agent: continue
+
+            ob = self.player_bodies[other]
+            dx, dy = ob.position.x - ax, ob.position.y - ay
+            dvx, dvy = ob.velocity.x - avx, ob.velocity.y - avy
+            dist_sq = dx * dx + dy * dy
+            entry = (dist_sq, [dx, dy, dvx, dvy])
+
+            if ("home" in other) == is_home:
+                teammates.append(entry)
+            else:
+                opponents.append(entry)
+
+        teammates.sort(key=lambda x: x[0])
+        opponents.sort(key=lambda x: x[0])
+
+        players_obs = []
+        for _, feat in teammates + opponents:
+            players_obs.extend(feat)
+
+        return np.array(self_obs + puck_obs + net_obs + players_obs, dtype=np.float32)
 
     def _compute_rewards(self):
         # check if puck crossed goal line
@@ -161,12 +206,11 @@ class HockeyMARLEnv(ParallelEnv):
         goal_scored = False
 
         if 39.5 <= py <= 45.5:
-            if px <= 11.0:
-                goal_scored = True
+            goal_scored = True
+            if 7.67 <= px <= 11.0: # away scored
                 for a in self.agents:
                     rewards[a] = 10.0 if "away" in a else -10.0
-            elif px >= 189.0:
-                goal_scored = True
+            elif 189.0 <= px <= 192.33: # home scored
                 for a in self.agents:
                     rewards[a] = 10.0 if "home" in a else -10.0
 
